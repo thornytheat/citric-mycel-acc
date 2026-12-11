@@ -13,6 +13,7 @@
     "end_offset_s": 172800
   },
   "default_microbatch_size": 8,
+  "calibration_publish_threshold": 32,
   "ridge_lambda": 0.01,
   "learning_rate": 0.08,
   "momentum_beta": 0.65,

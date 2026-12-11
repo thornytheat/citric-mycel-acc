@@ -20,6 +20,7 @@ ROUTE_CATALOG: tuple[dict[str, str], ...] = (
     {"method": "GET", "path": "/routes", "summary": "List available diagnostic routes"},
     {"method": "POST", "path": "/citric/broth/align", "summary": "Align broth batch and commit checkpoint"},
     {"method": "GET", "path": "/citric/checkpoints", "summary": "List checkpoints and active tower shards"},
+    {"method": "GET", "path": "/citric/calibrations", "summary": "List per-formula warm-up / published calibration lifecycle"},
     {"method": "POST", "path": "/citric/shards/retract", "summary": "Retract a late shard and roll back checkpoint"},
     {"method": "POST", "path": "/citric/rules", "summary": "Update spores guard bounds and tail policy"},
 )
@@ -108,6 +109,16 @@ class CitricRequestHandler(BaseHTTPRequestHandler):
                     "active_shards": shards,
                 },
             )
+            return
+
+        if route == "/citric/calibrations":
+            formula = params.get("formula_version", [None])[0]
+            if formula is not None:
+                status = self.server.pipeline.store.get_calibration_status(str(formula))
+                payload = {"calibration": status.to_dict() if status is not None else None}
+            else:
+                payload = {"calibrations": [row.to_dict() for row in self.server.pipeline.store.list_calibration_statuses()]}
+            self._send_json(HTTPStatus.OK, payload)
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown GET route: {route}"})

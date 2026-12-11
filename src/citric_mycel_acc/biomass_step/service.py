@@ -77,6 +77,16 @@ class BiomassStepService:
         self._pending_version_reset = True
         return True
 
+    def note_version_switch(self) -> None:
+        """Record a formula isolation event on a freshly created, otherwise untouched stepper."""
+        if self._state.version_switches == 0:
+            self._state = BiomassModelState(
+                self._state.formula_version, self._state.weights, self._state.bias,
+                self._state.momentum_w, self._state.momentum_b,
+                step_count=self._state.step_count, version_switches=1,
+            )
+            self._pending_version_reset = True
+
     def accumulate_samples(self, samples: Sequence[ScaledBrothSample], formula_version: str | None = None) -> bool:
         target_formula = formula_version or next((item.formula_version for item in samples if item.is_valid), None)
         reset_happened = self.ensure_formula_version(target_formula) if target_formula is not None else False

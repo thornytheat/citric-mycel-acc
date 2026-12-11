@@ -46,10 +46,13 @@ PYTHONPATH=src python3 -m citric_mycel_acc serve --host 127.0.0.1 --port 8080 --
 
 - `GET /healthz`：健康检查与当前存储库状态。
 - `GET /routes`：列出当前可用路由与请求方法。
-- `POST /citric/broth/align`：提交补料批次样本，执行采集、守卫裁决、缩放、归约、梯度步进、持久化检查点与对账。
+- `POST /citric/broth/align`：提交补料批次样本，执行采集、守卫裁决、缩放、归约、梯度步进、持久化检查点与对账。新配方先进入 `WARMUP` 预热（仍返回临时检查点供车间对账），合格读数累计达到门限后由服务自动发布不可变的正式标定（`PUBLISHED`），续批绑定同一 `calibration_rev`；首批染菌/超界读数被守卫拦截，不参与正式标定。
 - `GET /citric/checkpoints`：查询已持久化的检查点快照、配方版本与乐观锁版本号。
+- `GET /citric/calibrations`：查询每个配方的标定生命周期（阶段、标定版本、合格计数、发布门限）。
 - `POST /citric/shards/retract`：按分片标识撤回迟到或作废罐次，回滚有效账本并生成回滚检查点。
 - `POST /citric/rules`：在线更新 `spores_guard` 物理边界与染菌/长尾策略规则。
+
+缩放配方、标定生命周期与预热合格样本均落盘到 SQLite WAL，服务重启后完整还原：相同输入下“重启续跑”与“连续运行”产出逐位一致的权重、偏置、动量与残差。发布门限由 `config/broth_spec.json` 的 `calibration_publish_threshold`（默认 32）控制。
 
 更多架构设计细节与数据契约见 `docs/DESIGN.md` 与 `docs/SPEC.md`。
 

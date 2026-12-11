@@ -49,12 +49,22 @@
 
 ## 2. 持久化存储规范（SQLite WAL）
 
-数据库开启 `PRAGMA journal_mode=WAL`、`PRAGMA synchronous=NORMAL`、`PRAGMA foreign_keys=ON`，包含 4 张核心表：
+数据库开启 `PRAGMA journal_mode=WAL`、`PRAGMA synchronous=NORMAL`、`PRAGMA foreign_keys=ON`，包含 7 张核心表：
 
 1. `formula_versions`：配方代次元数据与激活时间。
 2. `batch_receipts`：以 `batch_fingerprint` 为主键的幂等回执表，重复提交相同批次直接返回已有回执而不重复更新权重。
-3. `checkpoint_snapshots`：保存权重向量、偏置、动量缓冲、步数、配方代次及单调递增的乐观锁版本号 `optimistic_rev`。写入时核验 `expected_rev`，冲突时拒绝覆盖并抛出冲突异常。
+3. `checkpoint_snapshots`：保存权重向量、偏置、动量缓冲、步数、配方代次及单调递增的乐观锁版本号 `optimistic_rev`，并附带 `calibration_phase`（`WARMUP` / `PUBLISHED`）与 `calibration_rev`。写入时核验 `expected_rev`，冲突时拒绝覆盖并抛出冲突异常。
 4. `shard_ledger`：记录每个分片的状态（`ACTIVE` / `RETRACTED`）、权重贡献与撤回原因，支持对迟到或作废罐次执行撤回与检查点回滚。
+5. `scaler_recipes`：按 `(formula_version, calibration_rev)` 持久化缩放配方，确保服务重启后续批使用与连续运行完全相同的均值/标准差，缩放参数不再仅存于进程内存。
+6. `calibration_lifecycle`：每个配方一行的标定生命周期（阶段、标定版本号、累计合格读数计数、发布门限、已发布检查点版本）。
+7. `staged_qualified_samples`：预热期暂存的守卫合格原始读数（含裁决后有效权重），用于在达到门限时确定性重建唯一一份正式标定；发布后清空。
+
+### 2.1 标定生命周期与发布门控
+
+- **WARMUP（预热）**：新配方首批即返回临时检查点供车间对账，但不产生正式标定。缩放配方仅基于守卫裁决后 `effective_weight > 0` 的合格槽位拟合，被 `REJECTED` 的染菌/超界读数不进入任何统计量；`DOWNWEIGHTED` 读数以降权后的权重保留。
+- **PUBLISHED（正式发布）**：当合格读数累计达到 `calibration_publish_threshold`（默认 32，见 `config/broth_spec.json`）时，由服务自行决定发布：从全部暂存合格样本重新确定性拟合缩放配方并重建岭回归状态，写入不可变的正式标定检查点，随后所有续批绑定同一 `calibration_rev`。
+- 重启恢复时，缩放配方、生命周期行、暂存合格样本与检查点全部从 SQLite 还原，因此“相同输入、重启续跑”与“连续运行”产生逐位一致的权重、偏置、动量与残差。
+- 两个批次并发提交时由流水线串行化，乐观锁与 `calibration_rev` 保证续批权重与已发布检查点对应同一版标定。
 
 ## 3. HTTP 接口契约
 
@@ -62,8 +72,9 @@
 - `GET /routes` -> `200 {"routes": [...]}`
 - `POST /citric/broth/align`
   - 请求体：`{"batch_id": "...", "formula_version": "...", "window_start": 0, "window_end": 172800, "microbatch_size": 8, "expected_rev": 0, "samples": [...]}`
-  - 响应体：`200 {"receipt": {...}, "checkpoint": {...}, "guard_summary": {...}, "reconciliation": {...}}`（乐观锁冲突返回 `409`）
+  - 响应体：`200 {"receipt": {...}, "checkpoint": {...}, "guard_summary": {...}, "reconciliation": {...}, "calibration": {...}, "publication": {...}|null}`（乐观锁冲突返回 `409`；批次内记录配方与请求配方不一致返回 `400`）。`publication` 仅在本次提交触发正式标定时非空。
 - `GET /citric/checkpoints` -> `200 {"checkpoints": [...], "active_shards": [...]}`
+- `GET /citric/calibrations` -> `200 {"calibrations": [...]}`，可带 `?formula_version=` 查询单配方；返回每配方的 `phase`、`calibration_rev`、`qualified_sample_count`、`publish_threshold` 与 `published_checkpoint_rev`。
 - `POST /citric/shards/retract`
   - 请求体：`{"shard_id": "...", "reason": "..."}`
   - 响应体：`200 {"retracted_shard_id": "...", "checkpoint": {...}, "remaining_active_shards": N}`
